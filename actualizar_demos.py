@@ -14,6 +14,8 @@ SECCION = "Demos para jugar ahora"
 AGENTE = "LaCuevaDelGrizzly-Demos/1.0 (feed para una comunidad de Discord)"
 FEED = "feed.xml"
 VISTOS = "vistos.json"
+PUBLICADOS = "publicados.json"
+MAXIMO_POR_VEZ = 10
 
 
 def descargar(url):
@@ -52,13 +54,13 @@ def datos_de_steam(app_id):
         resumen = html.unescape(datos.get("short_description", ""))
         if estudio:
             resumen = f"{resumen} Estudio: {estudio}."
-        return datos["name"], resumen.strip()
+        return datos["name"], resumen.strip(), datos.get("header_image", "")
     except Exception as error:
         print(f"Aviso: no pude leer el juego {app_id} en Steam ({error}). Se reintenta despues.")
         return None
 
 
-def main():
+def actualizar_feed():
     ids = ids_de_demos(descargar(PAGINA))
     vistos = []
     if os.path.exists(VISTOS):
@@ -101,6 +103,77 @@ def main():
     with open(VISTOS, "w", encoding="utf-8") as archivo:
         json.dump(vistos + agregados, archivo, indent=1)
     print(f"Agregadas al feed: {len(agregados)}.")
+
+
+def leer_lista(ruta):
+    if not os.path.exists(ruta):
+        return []
+    with open(ruta, encoding="utf-8") as archivo:
+        return json.load(archivo)
+
+
+def enviar_a_discord(webhook, app_id, nombre, resumen, imagen):
+    if len(resumen) > 350:
+        resumen = resumen[:347].rsplit(" ", 1)[0] + "..."
+    enlace = f"https://store.steampowered.com/app/{app_id}/"
+    tarjeta = {
+        "title": f"\U0001F3AE {nombre}"[:256],
+        "url": enlace,
+        "description": f"{resumen}\n\n\U0001F449 [Ver el juego y probar la demo en Steam]({enlace})",
+        "color": 0x74ACDF,
+        "footer": {"text": "La Cueva del Grizzly \U0001F43B | Demos argentinas"},
+    }
+    if imagen:
+        tarjeta["image"] = {"url": imagen}
+    cuerpo = json.dumps({
+        "content": "\U0001F1E6\U0001F1F7 **\u00a1Demo argentina para probar!**",
+        "embeds": [tarjeta],
+        "allowed_mentions": {"parse": []},
+    }).encode("utf-8")
+    pedido = urllib.request.Request(webhook, data=cuerpo, headers={
+        "Content-Type": "application/json",
+        "User-Agent": "DiscordBot (https://github.com/GrandalfOK/demos-grizzly, 1.0)",
+    })
+    with urllib.request.urlopen(pedido, timeout=30):
+        pass
+
+
+def publicar(vistos_antes):
+    webhook = os.environ.get("DISCORD_WEBHOOK", "").strip()
+    if not webhook:
+        print("Aviso: falta el secreto DISCORD_WEBHOOK. No publico en Discord.")
+        return
+    if os.path.exists(PUBLICADOS):
+        publicados = leer_lista(PUBLICADOS)
+    else:
+        # Primera vez: no repetir las anteriores, salvo una como muestra.
+        publicados = vistos_antes[:-1]
+    pendientes = [i for i in leer_lista(VISTOS) if i not in publicados]
+    fallo = None
+    enviados = 0
+    for app_id in pendientes[:MAXIMO_POR_VEZ]:
+        datos = datos_de_steam(app_id)
+        if datos is None:
+            continue
+        try:
+            enviar_a_discord(webhook, app_id, *datos)
+        except Exception as error:
+            fallo = type(error).__name__ + " " + str(getattr(error, "code", ""))
+            break
+        publicados.append(app_id)
+        enviados += 1
+        time.sleep(2)
+    with open(PUBLICADOS, "w", encoding="utf-8") as archivo:
+        json.dump(publicados, archivo, indent=1)
+    print(f"Publicadas en Discord: {enviados}.")
+    if fallo:
+        sys.exit(f"ERROR al publicar en Discord: {fallo}")
+
+
+def main():
+    vistos_antes = leer_lista(VISTOS)
+    actualizar_feed()
+    publicar(vistos_antes)
 
 
 if __name__ == "__main__":
